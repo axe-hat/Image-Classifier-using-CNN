@@ -2,16 +2,14 @@
 
 import torch
 import torch.nn as nn
-import torchvision
-import torchvision.transforms as transforms
 import matplotlib.pyplot as plt
 import numpy as np
 
 from model import ConvNet
+from data import get_train_loader, get_test_loader
 from config import (
-    NUM_EPOCHS, BATCH_SIZE, LEARNING_RATE,
-    CLASSES, NORMALIZE_MEAN, NORMALIZE_STD,
-    DATA_ROOT, MODEL_PATH
+    NUM_EPOCHS, LEARNING_RATE,
+    CLASSES, MODEL_PATH
 )
 
 # Device configuration
@@ -28,27 +26,9 @@ def imshow(img):
 
 def train():
     """Run the full training pipeline."""
-    # Define transformations
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize(NORMALIZE_MEAN, NORMALIZE_STD)
-    ])
-
-    # Load datasets
-    train_dataset = torchvision.datasets.CIFAR10(
-        root=DATA_ROOT, train=True, download=True, transform=transform
-    )
-    test_dataset = torchvision.datasets.CIFAR10(
-        root=DATA_ROOT, train=False, download=True, transform=transform
-    )
-
-    # Create data loaders
-    train_loader = torch.utils.data.DataLoader(
-        train_dataset, batch_size=BATCH_SIZE, shuffle=True
-    )
-    test_loader = torch.utils.data.DataLoader(
-        test_dataset, batch_size=BATCH_SIZE, shuffle=False
-    )
+    # Create data loaders (with augmentation for training)
+    train_loader = get_train_loader()
+    test_loader = get_test_loader()
 
     # Initialize model, loss, and optimizer
     model = ConvNet().to(device)
