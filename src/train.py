@@ -7,9 +7,10 @@ import numpy as np
 
 from model import ConvNet
 from data import get_train_loader, get_test_loader
+from evaluate import print_metrics
 from config import (
     NUM_EPOCHS, LEARNING_RATE,
-    CLASSES, MODEL_PATH
+    MODEL_PATH
 )
 
 # Device configuration
@@ -62,35 +63,8 @@ def train():
     torch.save(model.state_dict(), MODEL_PATH)
     print(f'Model saved to {MODEL_PATH}')
 
-    # Test the model
-    with torch.no_grad():
-        n_correct = 0
-        n_samples = 0
-        n_class_correct = [0 for _ in range(10)]
-        n_class_samples = [0 for _ in range(10)]
-
-        for images, labels in test_loader:
-            images = images.to(device)
-            labels = labels.to(device)
-            outputs = model(images)
-
-            _, predicted = torch.max(outputs, 1)
-            n_samples += labels.size(0)
-            n_correct += (predicted == labels).sum().item()
-
-            for i in range(labels.size(0)):
-                label = labels[i]
-                pred = predicted[i]
-                if label == pred:
-                    n_class_correct[label] += 1
-                n_class_samples[label] += 1
-
-        acc = 100.0 * n_correct / n_samples
-        print(f'Accuracy of the network: {acc:.2f}%')
-
-        for i in range(10):
-            acc = 100.0 * n_class_correct[i] / n_class_samples[i]
-            print(f'Accuracy of {CLASSES[i]}: {acc:.2f}%')
+    # Evaluate the model with full metrics
+    print_metrics(model, test_loader, device)
 
 
 if __name__ == '__main__':
