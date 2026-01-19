@@ -8,6 +8,7 @@ import numpy as np
 from model import ConvNet
 from data import get_train_loader, get_test_loader
 from evaluate import print_metrics
+from utils import save_checkpoint, EarlyStopping
 from config import (
     NUM_EPOCHS, LEARNING_RATE,
     MODEL_PATH
@@ -36,9 +37,15 @@ def train():
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.SGD(model.parameters(), lr=LEARNING_RATE)
 
-    # Train the model
+    # Training with early stopping and best-model checkpointing
+    early_stopping = EarlyStopping(patience=5, min_delta=0.01)
+    best_loss = float('inf')
     n_total_steps = len(train_loader)
+
     for epoch in range(NUM_EPOCHS):
+        model.train()
+        epoch_loss = 0.0
+
         for i, (images, labels) in enumerate(train_loader):
             images = images.to(device)
             labels = labels.to(device)
@@ -52,16 +59,27 @@ def train():
             loss.backward()
             optimizer.step()
 
+            epoch_loss += loss.item()
+
             if (i + 1) % 2000 == 0:
                 print(f'Epoch [{epoch+1}/{NUM_EPOCHS}], '
                       f'Step [{i+1}/{n_total_steps}], '
                       f'Loss: {loss.item():.4f}')
 
-    print('Finished Training')
+        avg_loss = epoch_loss / n_total_steps
+        print(f'Epoch [{epoch+1}/{NUM_EPOCHS}] avg loss: {avg_loss:.4f}')
 
-    # Save the trained model
-    torch.save(model.state_dict(), MODEL_PATH)
-    print(f'Model saved to {MODEL_PATH}')
+        # Save best model checkpoint
+        if avg_loss < best_loss:
+            best_loss = avg_loss
+            save_checkpoint(model, optimizer, epoch, avg_loss, MODEL_PATH)
+
+        # Check early stopping
+        if early_stopping(avg_loss):
+            print(f'Early stopping triggered at epoch {epoch+1}')
+            break
+
+    print('Finished Training')
 
     # Evaluate the model with full metrics
     print_metrics(model, test_loader, device)
