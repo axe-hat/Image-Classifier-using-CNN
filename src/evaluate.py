@@ -4,13 +4,22 @@ Provides confusion matrix computation, per-class accuracy,
 precision/recall/F1 calculation, and a summary printer.
 """
 
+from typing import List, Tuple
+
 import torch
+import torch.nn as nn
 import numpy as np
+from torch.utils.data import DataLoader
 
 from config import CLASSES
 
 
-def compute_confusion_matrix(model, data_loader, device, num_classes=10):
+def compute_confusion_matrix(
+    model: nn.Module,
+    data_loader: DataLoader,
+    device: torch.device,
+    num_classes: int = 10,
+) -> np.ndarray:
     """Compute the confusion matrix over a dataset.
 
     Args:
@@ -23,7 +32,7 @@ def compute_confusion_matrix(model, data_loader, device, num_classes=10):
         numpy.ndarray of shape (num_classes, num_classes) where
         entry [i][j] is the count of true class i predicted as class j.
     """
-    confusion = np.zeros((num_classes, num_classes), dtype=int)
+    confusion: np.ndarray = np.zeros((num_classes, num_classes), dtype=int)
     model.eval()
 
     with torch.no_grad():
@@ -39,7 +48,7 @@ def compute_confusion_matrix(model, data_loader, device, num_classes=10):
     return confusion
 
 
-def per_class_accuracy(confusion_matrix):
+def per_class_accuracy(confusion_matrix: np.ndarray) -> List[float]:
     """Compute per-class accuracy from a confusion matrix.
 
     Args:
@@ -48,16 +57,18 @@ def per_class_accuracy(confusion_matrix):
     Returns:
         List of per-class accuracy percentages.
     """
-    accuracies = []
+    accuracies: List[float] = []
     for i in range(len(confusion_matrix)):
-        total = confusion_matrix[i].sum()
-        correct = confusion_matrix[i][i]
-        acc = 100.0 * correct / total if total > 0 else 0.0
+        total: int = confusion_matrix[i].sum()
+        correct: int = confusion_matrix[i][i]
+        acc: float = 100.0 * correct / total if total > 0 else 0.0
         accuracies.append(acc)
     return accuracies
 
 
-def precision_recall_f1(confusion_matrix):
+def precision_recall_f1(
+    confusion_matrix: np.ndarray,
+) -> Tuple[List[float], List[float], List[float]]:
     """Compute per-class precision, recall, and F1 score.
 
     Args:
@@ -66,20 +77,20 @@ def precision_recall_f1(confusion_matrix):
     Returns:
         Tuple of (precisions, recalls, f1_scores), each a list of floats.
     """
-    num_classes = len(confusion_matrix)
-    precisions = []
-    recalls = []
-    f1_scores = []
+    num_classes: int = len(confusion_matrix)
+    precisions: List[float] = []
+    recalls: List[float] = []
+    f1_scores: List[float] = []
 
     for i in range(num_classes):
-        tp = confusion_matrix[i][i]
-        fp = confusion_matrix[:, i].sum() - tp
-        fn = confusion_matrix[i, :].sum() - tp
+        tp: int = confusion_matrix[i][i]
+        fp: int = confusion_matrix[:, i].sum() - tp
+        fn: int = confusion_matrix[i, :].sum() - tp
 
-        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-        recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-        f1 = (2 * precision * recall / (precision + recall)
-              if (precision + recall) > 0 else 0.0)
+        precision: float = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall: float = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1: float = (2 * precision * recall / (precision + recall)
+                     if (precision + recall) > 0 else 0.0)
 
         precisions.append(precision)
         recalls.append(recall)
@@ -88,7 +99,7 @@ def precision_recall_f1(confusion_matrix):
     return precisions, recalls, f1_scores
 
 
-def overall_accuracy(confusion_matrix):
+def overall_accuracy(confusion_matrix: np.ndarray) -> float:
     """Compute overall accuracy from a confusion matrix.
 
     Args:
@@ -97,12 +108,16 @@ def overall_accuracy(confusion_matrix):
     Returns:
         Overall accuracy as a percentage.
     """
-    correct = np.trace(confusion_matrix)
-    total = confusion_matrix.sum()
+    correct: int = np.trace(confusion_matrix)
+    total: int = confusion_matrix.sum()
     return 100.0 * correct / total if total > 0 else 0.0
 
 
-def print_metrics(model, data_loader, device):
+def print_metrics(
+    model: nn.Module,
+    data_loader: DataLoader,
+    device: torch.device,
+) -> None:
     """Evaluate model and print a full metrics summary.
 
     Prints overall accuracy, per-class accuracy, and per-class
@@ -113,9 +128,9 @@ def print_metrics(model, data_loader, device):
         data_loader: DataLoader for evaluation data.
         device: torch.device to run inference on.
     """
-    cm = compute_confusion_matrix(model, data_loader, device)
-    acc = overall_accuracy(cm)
-    class_acc = per_class_accuracy(cm)
+    cm: np.ndarray = compute_confusion_matrix(model, data_loader, device)
+    acc: float = overall_accuracy(cm)
+    class_acc: List[float] = per_class_accuracy(cm)
     prec, rec, f1 = precision_recall_f1(cm)
 
     print(f'\nOverall Accuracy: {acc:.2f}%')
@@ -131,9 +146,9 @@ def print_metrics(model, data_loader, device):
     print(f'{"":-<65}')
 
     # Macro averages
-    macro_prec = np.mean(prec)
-    macro_rec = np.mean(rec)
-    macro_f1 = np.mean(f1)
+    macro_prec: float = np.mean(prec)
+    macro_rec: float = np.mean(rec)
+    macro_f1: float = np.mean(f1)
     print(f'{"Macro Avg":<12} {"":>10} {macro_prec:>10.4f} '
           f'{macro_rec:>9.4f} {macro_f1:>9.4f}')
     print()

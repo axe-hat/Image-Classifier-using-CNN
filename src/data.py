@@ -1,5 +1,7 @@
 """Data loading and augmentation for CIFAR-10."""
 
+from typing import Optional
+
 import torchvision
 import torchvision.transforms as transforms
 from torch.utils.data import DataLoader
@@ -7,7 +9,7 @@ from torch.utils.data import DataLoader
 from config import BATCH_SIZE, NORMALIZE_MEAN, NORMALIZE_STD, DATA_ROOT
 
 
-def get_train_transforms():
+def get_train_transforms() -> transforms.Compose:
     """Return training transforms with data augmentation.
 
     Augmentations applied:
@@ -25,7 +27,7 @@ def get_train_transforms():
     ])
 
 
-def get_test_transforms():
+def get_test_transforms() -> transforms.Compose:
     """Return test transforms (no augmentation, just normalize)."""
     return transforms.Compose([
         transforms.ToTensor(),
@@ -33,7 +35,7 @@ def get_test_transforms():
     ])
 
 
-def get_train_loader(batch_size=None):
+def get_train_loader(batch_size: Optional[int] = None) -> DataLoader:
     """Create a DataLoader for the CIFAR-10 training set.
 
     Args:
@@ -42,7 +44,7 @@ def get_train_loader(batch_size=None):
     Returns:
         DataLoader for training data with augmentation.
     """
-    bs = batch_size if batch_size is not None else BATCH_SIZE
+    bs: int = batch_size if batch_size is not None else BATCH_SIZE
     train_dataset = torchvision.datasets.CIFAR10(
         root=DATA_ROOT, train=True, download=True,
         transform=get_train_transforms()
@@ -50,7 +52,7 @@ def get_train_loader(batch_size=None):
     return DataLoader(train_dataset, batch_size=bs, shuffle=True, num_workers=2)
 
 
-def get_test_loader(batch_size=None):
+def get_test_loader(batch_size: Optional[int] = None) -> DataLoader:
     """Create a DataLoader for the CIFAR-10 test set.
 
     Args:
@@ -59,7 +61,7 @@ def get_test_loader(batch_size=None):
     Returns:
         DataLoader for test data without augmentation.
     """
-    bs = batch_size if batch_size is not None else BATCH_SIZE
+    bs: int = batch_size if batch_size is not None else BATCH_SIZE
     test_dataset = torchvision.datasets.CIFAR10(
         root=DATA_ROOT, train=False, download=True,
         transform=get_test_transforms()

@@ -1,10 +1,19 @@
 """Utility functions for model checkpointing and early stopping."""
 
 import os
+from typing import Optional, Tuple
+
 import torch
+import torch.nn as nn
 
 
-def save_checkpoint(model, optimizer, epoch, loss, filepath):
+def save_checkpoint(
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    epoch: int,
+    loss: float,
+    filepath: str,
+) -> None:
     """Save a training checkpoint.
 
     Args:
@@ -25,7 +34,11 @@ def save_checkpoint(model, optimizer, epoch, loss, filepath):
     print(f'Checkpoint saved: {filepath} (epoch {epoch}, loss {loss:.4f})')
 
 
-def load_checkpoint(filepath, model, optimizer=None):
+def load_checkpoint(
+    filepath: str,
+    model: nn.Module,
+    optimizer: Optional[torch.optim.Optimizer] = None,
+) -> Tuple[int, float]:
     """Load a training checkpoint.
 
     Args:
@@ -48,8 +61,8 @@ def load_checkpoint(filepath, model, optimizer=None):
     if optimizer is not None:
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
 
-    epoch = checkpoint['epoch']
-    loss = checkpoint['loss']
+    epoch: int = checkpoint['epoch']
+    loss: float = checkpoint['loss']
     print(f'Checkpoint loaded: {filepath} (epoch {epoch}, loss {loss:.4f})')
     return epoch, loss
 
@@ -63,15 +76,20 @@ class EarlyStopping:
         verbose: Whether to print messages on improvement/stopping.
     """
 
-    def __init__(self, patience=5, min_delta=0.0, verbose=True):
-        self.patience = patience
-        self.min_delta = min_delta
-        self.verbose = verbose
-        self.counter = 0
-        self.best_loss = None
-        self.should_stop = False
+    def __init__(
+        self,
+        patience: int = 5,
+        min_delta: float = 0.0,
+        verbose: bool = True,
+    ) -> None:
+        self.patience: int = patience
+        self.min_delta: float = min_delta
+        self.verbose: bool = verbose
+        self.counter: int = 0
+        self.best_loss: Optional[float] = None
+        self.should_stop: bool = False
 
-    def __call__(self, val_loss):
+    def __call__(self, val_loss: float) -> bool:
         """Check if training should stop.
 
         Args:
