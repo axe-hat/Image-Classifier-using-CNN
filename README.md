@@ -1,164 +1,119 @@
 # CIFAR-10 Image Classifier using CNN
 
-A convolutional neural network (CNN) built with PyTorch that classifies images into 10 categories from the [CIFAR-10 dataset](https://www.cs.toronto.edu/~kriz/cifar.html).
+[![CI](https://github.com/axe-hat/Image-Classifier-using-CNN/actions/workflows/ci.yml/badge.svg)](https://github.com/axe-hat/Image-Classifier-using-CNN/actions/workflows/ci.yml)
 
-## Overview
+A convolutional neural network in PyTorch that sorts small photos into the 10 classes of
+[CIFAR-10](https://www.cs.toronto.edu/~kriz/cifar.html): plane, car, bird, cat, deer, dog, frog, horse, ship, truck.
+It trains with a proper validation split, keeps the best checkpoint, reports per-class metrics with a confusion
+matrix, and predicts the class of any image from the command line.
 
-This project implements a lightweight CNN for image classification, demonstrating core deep learning concepts including convolutional layers, data augmentation, early stopping, and evaluation metrics. The model is trained on the CIFAR-10 dataset, which consists of 60,000 32x32 color images across 10 classes.
+## Results
 
-### CIFAR-10 Classes
+Measured on the 10,000 CIFAR-10 test images, with the checkpoint that had the best validation accuracy, after
+**8 epochs on a CPU** (16 cores, about 20 minutes; `python run.py train --epochs 8`):
 
-| Index | Class   | Index | Class  |
-|-------|---------|-------|--------|
-| 0     | plane   | 5     | dog    |
-| 1     | car     | 6     | frog   |
-| 2     | bird    | 7     | horse  |
-| 3     | cat     | 8     | ship   |
-| 4     | deer    | 9     | truck  |
+| Model | Parameters | Epochs | Test accuracy | Macro F1 |
+|---|---|---|---|---|
+| CifarNet (default) | 1.15M | 8 | **85.15%** | 0.850 |
 
-## Architecture
+| Class | Accuracy | Precision | Recall | F1 |
+|---|---|---|---|---|
+| plane | 86.8% | 0.854 | 0.868 | 0.861 |
+| car | 94.0% | 0.932 | 0.940 | 0.936 |
+| bird | 77.8% | 0.816 | 0.778 | 0.797 |
+| cat | 64.8% | 0.767 | 0.648 | 0.702 |
+| deer | 85.9% | 0.821 | 0.859 | 0.840 |
+| dog | 79.7% | 0.762 | 0.797 | 0.779 |
+| frog | 91.5% | 0.847 | 0.915 | 0.880 |
+| horse | 87.5% | 0.888 | 0.875 | 0.882 |
+| ship | 91.4% | 0.919 | 0.914 | 0.916 |
+| truck | 92.1% | 0.899 | 0.921 | 0.910 |
 
-The ConvNet architecture processes 32x32x3 input images through the following layers:
+Validation accuracy was still rising at epoch 8 (80.2%, 84.2%, 86.5% over the last three), so longer runs should
+score higher; the default is 30 epochs. Results for longer runs will be added here as they are measured.
+
+## How it works
+
+**Data.** The 50,000 CIFAR-10 training images are split once, with a fixed seed, into 45,000 for training and
+5,000 for validation. Training images are augmented (random crop with 4 px padding, horizontal flip, slight colour
+jitter); validation and test images are only normalized with CIFAR-10's channel statistics. The 10,000 test images
+are used once, at the end, on the best checkpoint.
+
+**Model** (`--arch cifarnet`, the default, about 1.15M parameters). Three stages of two 3x3 conv, batch-norm, ReLU
+blocks, each followed by max pooling and dropout, then global average pooling and one linear layer:
 
 ```
-Input (3x32x32)
-  |
-Conv2d(3, 6, 5)  -->  ReLU  -->  MaxPool2d(2,2)    Output: 6x14x14
-  |
-Conv2d(6, 16, 5) -->  ReLU  -->  MaxPool2d(2,2)    Output: 16x5x5
-  |
-Flatten                                              Output: 400
-  |
-Linear(400, 120) -->  ReLU                           Output: 120
-  |
-Linear(120, 84)  -->  ReLU                           Output: 84
-  |
-Linear(84, 10)                                       Output: 10 (logits)
+Input 3x32x32
+  [conv-BN-ReLU 64]  x2  -> max pool -> dropout     64x16x16
+  [conv-BN-ReLU 128] x2  -> max pool -> dropout     128x8x8
+  [conv-BN-ReLU 256] x2  -> max pool -> dropout     256x4x4
+  global average pool                               256
+  linear                                            10 logits
 ```
 
-**Total parameters:** ~62,000
+The original small LeNet-style network (about 62k parameters) is still there as a baseline: `--arch lenet`.
 
-## Installation
+**Training.** SGD with Nesterov momentum and weight decay, a one-cycle learning-rate schedule, cross-entropy with
+label smoothing, mixed precision on a CUDA GPU. After every epoch the model is measured on the validation split;
+the checkpoint with the best validation accuracy is kept, and training stops early when the validation loss has not
+improved for 8 epochs. Runs are repeatable (`--seed`).
+
+## Install
 
 ```bash
-# Clone the repository
 git clone https://github.com/axe-hat/Image-Classifier-using-CNN.git
 cd Image-Classifier-using-CNN
-
-# Create and activate a virtual environment (recommended)
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt    # CPU only? pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu first
 ```
 
-## Usage
+Python 3.10 or newer. A GPU is used automatically when there is one (CUDA, or Apple MPS); otherwise the CPU.
 
-### Train the model
+## Use
 
 ```bash
-# Using the CLI entry point
-python run.py train
+python run.py train                          # downloads CIFAR-10 (170 MB) on first run, trains the default CNN
+python run.py train --epochs 50 --lr 0.05    # any setting can be changed: python run.py train --help
+python run.py train --arch lenet --output checkpoints/lenet.pth      # the small baseline
 
-# Using Make
-make train
-
-# Directly
-cd src && python train.py
+python run.py evaluate --plot confusion.png  # test-set metrics for checkpoints/cnn.pth, and the confusion matrix
+python run.py predict cat.jpg dog.png        # top-3 classes for each image (any size; resized to 32x32)
 ```
 
-The CIFAR-10 dataset will be downloaded automatically on first run. Training uses:
-- **Optimizer:** SGD with lr=0.001
-- **Loss:** CrossEntropyLoss
-- **Epochs:** 5 (with early stopping, patience=5)
-- **Batch size:** 4
-- **Data augmentation:** RandomHorizontalFlip, RandomCrop(32, padding=4), ColorJitter
+Training writes, next to the checkpoint (`checkpoints/cnn.pth` by default): `cnn.metrics.json` (test-set accuracy and
+per-class precision, recall, F1), `cnn.history.json` (loss, accuracy and learning rate per epoch) and
+`cnn.confusion.png`.
 
-### Evaluate a trained model
+`make help` lists the same as Make targets (`make train`, `make evaluate`, `make test`, `make smoke`, `make clean`).
+
+## Tests
 
 ```bash
-python run.py evaluate
-python run.py evaluate --model path/to/checkpoint.pth
-
-# Using Make
-make evaluate
+pip install pytest
+python -m pytest -q
+python run.py train --dataset fake --epochs 1 --limit 256 --workers 0 --output checkpoints/smoke.pth   # smoke run, no download
 ```
 
-### Predict on a single image
+The tests cover the model shapes, the metric calculations, early stopping, checkpoints (including the weights-only
+files saved by earlier versions), the validation split, prediction, and a short real training run on random images.
+GitHub Actions runs them on Python 3.10 and 3.12.
 
-```bash
-python run.py predict path/to/image.png
-python run.py predict path/to/image.jpg --model path/to/checkpoint.pth
-```
-
-### Clean up
-
-```bash
-make clean
-```
-
-## Project Structure
+## Project structure
 
 ```
 Image-Classifier-using-CNN/
-├── Makefile              # Build targets (train, evaluate, clean)
-├── README.md             # This file
-├── requirements.txt      # Python dependencies
-├── run.py                # CLI entry point (train/evaluate/predict)
-└── src/
-    ├── __init__.py       # Package marker
-    ├── config.py         # Hyperparameters and constants
-    ├── data.py           # Data loading with augmentation
-    ├── evaluate.py       # Metrics (confusion matrix, P/R/F1)
-    ├── model.py          # ConvNet architecture definition
-    ├── predict.py        # Single-image prediction CLI
-    ├── train.py          # Training loop with checkpointing
-    └── utils.py          # Checkpoint save/load, EarlyStopping
+|-- run.py                 command line: train, evaluate, predict
+|-- Makefile               the same as make targets
+|-- requirements.txt
+|-- src/
+|   |-- config.py          settings (TrainConfig), class names, normalization
+|   |-- data.py            CIFAR-10 loading, augmentation, validation split
+|   |-- model.py           CifarNet (default) and the LeNet-style baseline
+|   |-- train.py           training loop, checkpointing, early stopping, final test
+|   |-- evaluate.py        confusion matrix, accuracy, precision, recall, F1, plot
+|   |-- predict.py         predict images with a checkpoint
+|   `-- utils.py           checkpoints, early stopping, seeding, device choice
+|-- tests/                 pytest
+`-- .github/workflows/     CI
 ```
-
-## Sample Output
-
-### Training
-
-```
-Epoch [1/5], Step [2000/12500], Loss: 2.2814
-Epoch [1/5], Step [4000/12500], Loss: 2.1023
-...
-Epoch [1/5] avg loss: 1.9247
-Checkpoint saved: ./cnn.pth (epoch 0, loss 1.9247)
-...
-Finished Training
-```
-
-### Evaluation
-
-```
-Overall Accuracy: 55.42%
-=================================================================
-Class         Accuracy   Precision    Recall        F1
------------------------------------------------------------------
-plane            61.20%     0.5893    0.6120    0.6004
-car              66.50%     0.6512    0.6650    0.6580
-bird             42.30%     0.4590    0.4230    0.4403
-cat              35.80%     0.4103    0.3580    0.3824
-deer             50.20%     0.5241    0.5020    0.5128
-dog              49.10%     0.4687    0.4910    0.4796
-frog             62.40%     0.6018    0.6240    0.6127
-horse            60.90%     0.6324    0.6090    0.6205
-ship             67.30%     0.6491    0.6730    0.6608
-truck             58.50%     0.6082    0.5850    0.5964
------------------------------------------------------------------
-Macro Avg                    0.5594    0.5542    0.5564
-```
-
-### Prediction
-
-```
-Predicted class: cat
-Confidence: 73.21%
-```
-
-## License
-
-This project is provided for educational purposes.
