@@ -55,7 +55,8 @@ def load_checkpoint(
     if not os.path.isfile(filepath):
         raise FileNotFoundError(f'No checkpoint found at {filepath}')
 
-    checkpoint = torch.load(filepath, weights_only=True)
+    # map_location: a checkpoint saved on a GPU must still load on a CPU-only machine
+    checkpoint = torch.load(filepath, map_location='cpu', weights_only=True)
     model.load_state_dict(checkpoint['model_state_dict'])
 
     if optimizer is not None:
