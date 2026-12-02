@@ -1,154 +1,111 @@
-"""Evaluation utilities for CIFAR-10 CNN classifier.
+"""Evaluation for the CIFAR-10 classifier: confusion matrix, accuracy, per-class precision, recall and F1."""
 
-Provides confusion matrix computation, per-class accuracy,
-precision/recall/F1 calculation, and a summary printer.
-"""
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from typing import List, Tuple
-
+import numpy as np
 import torch
 import torch.nn as nn
-import numpy as np
 from torch.utils.data import DataLoader
 
 from config import CLASSES
 
 
+@torch.no_grad()
 def compute_confusion_matrix(
     model: nn.Module,
     data_loader: DataLoader,
     device: torch.device,
     num_classes: int = 10,
 ) -> np.ndarray:
-    """Compute the confusion matrix over a dataset.
-
-    Args:
-        model: Trained PyTorch model.
-        data_loader: DataLoader for evaluation data.
-        device: torch.device to run inference on.
-        num_classes: Number of output classes.
-
-    Returns:
-        numpy.ndarray of shape (num_classes, num_classes) where
-        entry [i][j] is the count of true class i predicted as class j.
-    """
-    confusion: np.ndarray = np.zeros((num_classes, num_classes), dtype=int)
+    """Confusion matrix over a dataset: entry [i][j] counts images of true class i predicted as class j."""
     model.eval()
-
-    with torch.no_grad():
-        for images, labels in data_loader:
-            images = images.to(device)
-            labels = labels.to(device)
-            outputs = model(images)
-            _, predicted = torch.max(outputs, 1)
-
-            for t, p in zip(labels.cpu().numpy(), predicted.cpu().numpy()):
-                confusion[t][p] += 1
-
+    confusion = np.zeros((num_classes, num_classes), dtype=np.int64)
+    for images, labels in data_loader:
+        predicted = model(images.to(device)).argmax(dim=1).cpu().numpy()
+        truth = labels.numpy() if isinstance(labels, torch.Tensor) else np.asarray(labels)
+        confusion += np.bincount(truth * num_classes + predicted,
+                                 minlength=num_classes * num_classes).reshape(num_classes, num_classes)
     return confusion
 
 
 def per_class_accuracy(confusion_matrix: np.ndarray) -> List[float]:
-    """Compute per-class accuracy from a confusion matrix.
-
-    Args:
-        confusion_matrix: numpy.ndarray of shape (num_classes, num_classes).
-
-    Returns:
-        List of per-class accuracy percentages.
-    """
-    accuracies: List[float] = []
-    for i in range(len(confusion_matrix)):
-        total: int = confusion_matrix[i].sum()
-        correct: int = confusion_matrix[i][i]
-        acc: float = 100.0 * correct / total if total > 0 else 0.0
-        accuracies.append(acc)
-    return accuracies
+    """Per-class accuracy (recall), in percent."""
+    totals = confusion_matrix.sum(axis=1)
+    return [100.0 * confusion_matrix[i, i] / t if t else 0.0 for i, t in enumerate(totals)]
 
 
-def precision_recall_f1(
-    confusion_matrix: np.ndarray,
-) -> Tuple[List[float], List[float], List[float]]:
-    """Compute per-class precision, recall, and F1 score.
-
-    Args:
-        confusion_matrix: numpy.ndarray of shape (num_classes, num_classes).
-
-    Returns:
-        Tuple of (precisions, recalls, f1_scores), each a list of floats.
-    """
-    num_classes: int = len(confusion_matrix)
-    precisions: List[float] = []
-    recalls: List[float] = []
-    f1_scores: List[float] = []
-
-    for i in range(num_classes):
-        tp: int = confusion_matrix[i][i]
-        fp: int = confusion_matrix[:, i].sum() - tp
-        fn: int = confusion_matrix[i, :].sum() - tp
-
-        precision: float = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-        recall: float = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-        f1: float = (2 * precision * recall / (precision + recall)
-                     if (precision + recall) > 0 else 0.0)
-
-        precisions.append(precision)
-        recalls.append(recall)
-        f1_scores.append(f1)
-
-    return precisions, recalls, f1_scores
+def precision_recall_f1(confusion_matrix: np.ndarray) -> Tuple[List[float], List[float], List[float]]:
+    """Per-class precision, recall and F1 (0 where undefined)."""
+    tp = np.diag(confusion_matrix).astype(float)
+    predicted = confusion_matrix.sum(axis=0)
+    actual = confusion_matrix.sum(axis=1)
+    precision = np.divide(tp, predicted, out=np.zeros_like(tp), where=predicted > 0)
+    recall = np.divide(tp, actual, out=np.zeros_like(tp), where=actual > 0)
+    denominator = precision + recall
+    f1 = np.divide(2 * precision * recall, denominator, out=np.zeros_like(tp), where=denominator > 0)
+    return precision.tolist(), recall.tolist(), f1.tolist()
 
 
 def overall_accuracy(confusion_matrix: np.ndarray) -> float:
-    """Compute overall accuracy from a confusion matrix.
-
-    Args:
-        confusion_matrix: numpy.ndarray of shape (num_classes, num_classes).
-
-    Returns:
-        Overall accuracy as a percentage.
-    """
-    correct: int = np.trace(confusion_matrix)
-    total: int = confusion_matrix.sum()
-    return 100.0 * correct / total if total > 0 else 0.0
+    """Overall accuracy, in percent."""
+    total = confusion_matrix.sum()
+    return 100.0 * np.trace(confusion_matrix) / total if total else 0.0
 
 
-def print_metrics(
-    model: nn.Module,
-    data_loader: DataLoader,
-    device: torch.device,
-) -> None:
-    """Evaluate model and print a full metrics summary.
+def summarize(confusion_matrix: np.ndarray, classes: Sequence[str] = CLASSES) -> Dict:
+    """Every metric, as plain numbers (e.g. to save as JSON)."""
+    precision, recall, f1 = precision_recall_f1(confusion_matrix)
+    return {
+        'accuracy': overall_accuracy(confusion_matrix),
+        'macro_precision': float(np.mean(precision)),
+        'macro_recall': float(np.mean(recall)),
+        'macro_f1': float(np.mean(f1)),
+        'per_class': {name: {'accuracy': acc, 'precision': p, 'recall': r, 'f1': f}
+                      for name, acc, p, r, f in zip(classes, per_class_accuracy(confusion_matrix), precision,
+                                                     recall, f1)},
+        'confusion_matrix': confusion_matrix.tolist(),
+    }
 
-    Prints overall accuracy, per-class accuracy, and per-class
-    precision/recall/F1 in a formatted table.
 
-    Args:
-        model: Trained PyTorch model.
-        data_loader: DataLoader for evaluation data.
-        device: torch.device to run inference on.
-    """
-    cm: np.ndarray = compute_confusion_matrix(model, data_loader, device)
-    acc: float = overall_accuracy(cm)
-    class_acc: List[float] = per_class_accuracy(cm)
-    prec, rec, f1 = precision_recall_f1(cm)
+def format_metrics(summary: Dict) -> str:
+    """The summary as a table."""
+    lines = [f"Overall accuracy: {summary['accuracy']:.2f}%", '=' * 58,
+             f"{'Class':<10} {'Accuracy':>10} {'Precision':>11} {'Recall':>9} {'F1':>9}", '-' * 58]
+    for name, m in summary['per_class'].items():
+        lines.append(f"{name:<10} {m['accuracy']:>9.2f}% {m['precision']:>11.4f} {m['recall']:>9.4f} {m['f1']:>9.4f}")
+    lines += ['-' * 58, f"{'Macro avg':<10} {'':>10} {summary['macro_precision']:>11.4f} "
+                        f"{summary['macro_recall']:>9.4f} {summary['macro_f1']:>9.4f}"]
+    return '\n'.join(lines)
 
-    print(f'\nOverall Accuracy: {acc:.2f}%')
-    print(f'{"":=<65}')
-    print(f'{"Class":<12} {"Accuracy":>10} {"Precision":>11} '
-          f'{"Recall":>9} {"F1":>9}')
-    print(f'{"":-<65}')
 
-    for i, cls_name in enumerate(CLASSES):
-        print(f'{cls_name:<12} {class_acc[i]:>9.2f}% {prec[i]:>10.4f} '
-              f'{rec[i]:>9.4f} {f1[i]:>9.4f}')
+def print_metrics(model: nn.Module, data_loader: DataLoader, device: torch.device) -> Dict:
+    """Evaluate the model, print the metrics table and return the summary."""
+    summary = summarize(compute_confusion_matrix(model, data_loader, device))
+    print('\n' + format_metrics(summary) + '\n')
+    return summary
 
-    print(f'{"":-<65}')
 
-    # Macro averages
-    macro_prec: float = np.mean(prec)
-    macro_rec: float = np.mean(rec)
-    macro_f1: float = np.mean(f1)
-    print(f'{"Macro Avg":<12} {"":>10} {macro_prec:>10.4f} '
-          f'{macro_rec:>9.4f} {macro_f1:>9.4f}')
-    print()
+def plot_confusion_matrix(confusion_matrix: np.ndarray, path: str, classes: Sequence[str] = CLASSES,
+                          title: Optional[str] = None) -> None:
+    """Save the confusion matrix as an image (row-normalized, so each row shows where a class's images went)."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    rows = confusion_matrix.sum(axis=1, keepdims=True)
+    normalized = np.divide(confusion_matrix, rows, out=np.zeros(confusion_matrix.shape), where=rows > 0)
+    fig, ax = plt.subplots(figsize=(7, 6))
+    image = ax.imshow(normalized, cmap='Blues', vmin=0, vmax=1)
+    ax.set_xticks(range(len(classes)), classes, rotation=45, ha='right')
+    ax.set_yticks(range(len(classes)), classes)
+    ax.set_xlabel('Predicted')
+    ax.set_ylabel('True')
+    ax.set_title(title or 'Confusion matrix (share of each true class)')
+    for i in range(len(classes)):
+        for j in range(len(classes)):
+            ax.text(j, i, f'{normalized[i, j]:.2f}', ha='center', va='center', fontsize=7,
+                    color='white' if normalized[i, j] > 0.5 else 'black')
+    fig.colorbar(image, ax=ax, fraction=0.046)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)

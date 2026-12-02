@@ -1,110 +1,70 @@
-"""CLI script to predict the class of a single image using a trained model."""
+"""Predict the CIFAR-10 class of one or more images with a trained checkpoint."""
 
 import argparse
 import sys
-from typing import Tuple
+from typing import List, Tuple
 
 import torch
+import torch.nn as nn
 from PIL import Image
 
-from model import ConvNet
+from config import CLASSES, IMAGE_SIZE, MODEL_PATH
 from data import get_test_transforms
-from config import CLASSES, MODEL_PATH
+from model import build_model
+from utils import read_checkpoint, select_device
 
 
-def load_model(checkpoint_path: str, device: torch.device) -> ConvNet:
-    """Load a trained ConvNet from a checkpoint file.
-
-    Args:
-        checkpoint_path: Path to the saved checkpoint.
-        device: Device to load the model onto.
-
-    Returns:
-        The loaded ConvNet model in eval mode.
-    """
-    model = ConvNet().to(device)
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
-
-    # Support both full checkpoint and raw state_dict formats
-    if 'model_state_dict' in checkpoint:
-        model.load_state_dict(checkpoint['model_state_dict'])
-    else:
-        model.load_state_dict(checkpoint)
-
+def load_model(checkpoint_path: str, device: torch.device) -> nn.Module:
+    """Load a trained model in eval mode. The architecture is read from the checkpoint; checkpoints saved by
+    the original version of this project (weights only) load as the 'lenet' baseline."""
+    checkpoint = read_checkpoint(checkpoint_path)
+    model = build_model(checkpoint.get('arch', 'lenet'), num_classes=len(CLASSES)).to(device)
+    model.load_state_dict(checkpoint['model_state_dict'])
     model.eval()
     return model
 
 
-def predict_image(
-    image_path: str,
-    model: ConvNet,
-    device: torch.device,
-) -> Tuple[str, float]:
-    """Predict the class of a single image.
-
-    Args:
-        image_path: Path to the input image file.
-        model: Trained ConvNet model.
-        device: Device to run inference on.
-
-    Returns:
-        Tuple of (predicted_class_name, confidence_percentage).
-    """
-    transform = get_test_transforms()
-
-    image = Image.open(image_path).convert('RGB')
-    image = image.resize((32, 32))
-    tensor = transform(image).unsqueeze(0).to(device)
-
-    with torch.no_grad():
-        outputs = model(tensor)
-        probabilities = torch.softmax(outputs, dim=1)
-        confidence, predicted = torch.max(probabilities, 1)
-
-    class_name: str = CLASSES[predicted.item()]
-    conf_pct: float = confidence.item() * 100.0
-    return class_name, conf_pct
+@torch.no_grad()
+def predict_topk(image_path: str, model: nn.Module, device: torch.device, k: int = 3) -> List[Tuple[str, float]]:
+    """The k most likely classes for an image, as (class name, confidence in percent). Any size of image is
+    accepted; it is resized to 32x32, the size the model was trained on."""
+    image = Image.open(image_path).convert('RGB').resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
+    tensor = get_test_transforms()(image).unsqueeze(0).to(device)
+    probabilities = torch.softmax(model(tensor), dim=1)[0]
+    confidences, indices = probabilities.topk(min(k, len(CLASSES)))
+    return [(CLASSES[i], c * 100.0) for c, i in zip(confidences.tolist(), indices.tolist())]
 
 
-def main() -> None:
-    """Parse arguments and run prediction."""
-    parser = argparse.ArgumentParser(
-        description='Predict CIFAR-10 class for a single image'
-    )
-    parser.add_argument(
-        'image', type=str,
-        help='Path to the input image file'
-    )
-    parser.add_argument(
-        '--model', type=str, default=MODEL_PATH,
-        help=f'Path to model checkpoint (default: {MODEL_PATH})'
-    )
-    parser.add_argument(
-        '--device', type=str, default=None,
-        help='Device to use (default: auto-detect cuda/cpu)'
-    )
-    args = parser.parse_args()
+def predict_image(image_path: str, model: nn.Module, device: torch.device) -> Tuple[str, float]:
+    """The most likely class and its confidence in percent."""
+    return predict_topk(image_path, model, device, k=1)[0]
 
-    device = torch.device(
-        args.device if args.device else
-        ('cuda' if torch.cuda.is_available() else 'cpu')
-    )
 
+def main(argv: List[str] = None) -> int:
+    parser = argparse.ArgumentParser(description='Predict the CIFAR-10 class of images')
+    parser.add_argument('images', nargs='+', help='image files (any size; resized to 32x32)')
+    parser.add_argument('--model', default=MODEL_PATH, help=f'checkpoint (default: {MODEL_PATH})')
+    parser.add_argument('--top-k', type=int, default=3, help='how many classes to show (default 3)')
+    parser.add_argument('--device', default=None, help='cpu, cuda or mps (default: auto)')
+    args = parser.parse_args(argv)
+
+    device = select_device(args.device)
     try:
         model = load_model(args.model, device)
     except FileNotFoundError:
-        print(f'Error: Model checkpoint not found at {args.model}')
-        sys.exit(1)
-
-    try:
-        class_name, confidence = predict_image(args.image, model, device)
-    except FileNotFoundError:
-        print(f'Error: Image not found at {args.image}')
-        sys.exit(1)
-
-    print(f'Predicted class: {class_name}')
-    print(f'Confidence: {confidence:.2f}%')
+        print(f'Error: no checkpoint at {args.model}. Train one first: python run.py train')
+        return 1
+    status = 0
+    for path in args.images:
+        try:
+            ranked = predict_topk(path, model, device, args.top_k)
+        except (FileNotFoundError, OSError) as exc:
+            print(f'{path}: cannot read the image ({exc.__class__.__name__})')
+            status = 1
+            continue
+        print(f'{path}: ' + ', '.join(f'{name} {conf:.1f}%' for name, conf in ranked))
+    return status
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

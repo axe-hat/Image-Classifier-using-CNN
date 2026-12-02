@@ -1,4 +1,4 @@
-.PHONY: train evaluate predict clean help
+.PHONY: help install train train-lenet evaluate smoke test clean
 
 PYTHON ?= python3
 
@@ -6,20 +6,24 @@ help: ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-15s %s\n", $$1, $$2}'
 
-train: ## Train the CNN model on CIFAR-10
-	cd src && $(PYTHON) train.py
+install: ## Install the dependencies (and pytest)
+	$(PYTHON) -m pip install -r requirements.txt pytest
 
-evaluate: ## Evaluate a trained model on the test set
-	cd src && $(PYTHON) -c "import torch; from model import ConvNet; from data import get_test_loader; from evaluate import print_metrics; from config import MODEL_PATH; \
-		device = torch.device('cuda' if torch.cuda.is_available() else 'cpu'); \
-		model = ConvNet().to(device); \
-		ckpt = torch.load(MODEL_PATH, map_location=device, weights_only=True); \
-		model.load_state_dict(ckpt.get('model_state_dict', ckpt)); \
-		print_metrics(model, get_test_loader(), device)"
+train: ## Train the default CNN on CIFAR-10
+	$(PYTHON) run.py train
 
-clean: ## Remove model files, data downloads, and Python caches
-	rm -rf data/
-	rm -f cnn.pth
-	rm -f src/cnn.pth
+train-lenet: ## Train the small original baseline
+	$(PYTHON) run.py train --arch lenet --output checkpoints/lenet.pth
+
+evaluate: ## Test-set metrics for the trained model, with a confusion-matrix image
+	$(PYTHON) run.py evaluate --plot checkpoints/confusion.png
+
+smoke: ## One quick epoch on random images (no download): checks the whole pipeline runs
+	$(PYTHON) run.py train --dataset fake --epochs 1 --limit 256 --workers 0 --output checkpoints/smoke.pth
+
+test: ## Run the tests
+	$(PYTHON) -m pytest -q
+
+clean: ## Remove checkpoints, downloads and caches
+	rm -rf data/ checkpoints/ .pytest_cache/
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	find . -name "*.pyc" -delete 2>/dev/null || true

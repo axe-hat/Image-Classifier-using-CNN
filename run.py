@@ -1,116 +1,104 @@
 #!/usr/bin/env python3
-"""CLI entry point for the CIFAR-10 CNN classifier.
+"""Command line for the CIFAR-10 CNN classifier.
 
-Usage:
-    python run.py train              Train the model
-    python run.py evaluate           Evaluate model on test set
-    python run.py predict <image>    Predict class of a single image
+    python run.py train                      train the default CNN (downloads CIFAR-10 on first run)
+    python run.py train --arch lenet         train the small original baseline instead
+    python run.py evaluate                   test-set metrics for a checkpoint (and a confusion-matrix image)
+    python run.py predict cat.jpg dog.png    predict the class of images
 """
 
 import argparse
-import sys
 import os
+import sys
 
-# Ensure src/ is importable
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src'))
+
+from config import MODEL_PATH, TrainConfig  # noqa: E402
+
+DEFAULTS = TrainConfig()
 
 
-def cmd_train(args: argparse.Namespace) -> None:
-    """Run training pipeline."""
+def cmd_train(args: argparse.Namespace) -> int:
     from train import train
-    train()
+    cfg = TrainConfig(arch=args.arch, epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
+                      weight_decay=args.weight_decay, label_smoothing=args.label_smoothing, val_size=args.val_size,
+                      patience=args.patience, seed=args.seed, num_workers=args.workers, dataset=args.dataset,
+                      limit=args.limit, data_root=args.data, output=args.output, device=args.device)
+    train(cfg)
+    return 0
 
 
-def cmd_evaluate(args: argparse.Namespace) -> None:
-    """Run evaluation on the test set."""
-    import torch
-    from model import ConvNet
+def cmd_evaluate(args: argparse.Namespace) -> int:
     from data import get_test_loader
-    from evaluate import print_metrics
-    from config import MODEL_PATH
+    from evaluate import compute_confusion_matrix, format_metrics, plot_confusion_matrix, summarize
+    from predict import load_model
+    from utils import select_device
 
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    model = ConvNet().to(device)
-
-    checkpoint_path = args.model if args.model else MODEL_PATH
-    if not os.path.isfile(checkpoint_path):
-        print(f'Error: No model found at {checkpoint_path}')
-        sys.exit(1)
-
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
-    if 'model_state_dict' in checkpoint:
-        model.load_state_dict(checkpoint['model_state_dict'])
-    else:
-        model.load_state_dict(checkpoint)
-
-    print_metrics(model, get_test_loader(), device)
-
-
-def cmd_predict(args: argparse.Namespace) -> None:
-    """Predict class for a single image."""
-    import torch
-    from predict import load_model, predict_image
-    from config import MODEL_PATH
-
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    checkpoint_path = args.model if args.model else MODEL_PATH
-
+    device = select_device(args.device)
     try:
-        model = load_model(checkpoint_path, device)
+        model = load_model(args.model, device)
     except FileNotFoundError:
-        print(f'Error: Model not found at {checkpoint_path}')
-        sys.exit(1)
-
-    try:
-        class_name, confidence = predict_image(args.image, model, device)
-    except FileNotFoundError:
-        print(f'Error: Image not found at {args.image}')
-        sys.exit(1)
-
-    print(f'Predicted class: {class_name}')
-    print(f'Confidence: {confidence:.2f}%')
+        print(f'Error: no checkpoint at {args.model}. Train one first: python run.py train')
+        return 1
+    loader = get_test_loader(args.batch_size, dataset=args.dataset, data_root=args.data, num_workers=args.workers)
+    confusion = compute_confusion_matrix(model, loader, device)
+    print('\n' + format_metrics(summarize(confusion)) + '\n')
+    if args.plot:
+        plot_confusion_matrix(confusion, args.plot)
+        print(f'Confusion matrix saved to {args.plot}')
+    return 0
 
 
-def main() -> None:
-    """Parse arguments and dispatch to subcommand."""
-    parser = argparse.ArgumentParser(
-        description='CIFAR-10 CNN Classifier',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='Examples:\n'
-               '  python run.py train\n'
-               '  python run.py evaluate\n'
-               '  python run.py predict path/to/image.png\n',
-    )
-    subparsers = parser.add_subparsers(dest='command', help='Available commands')
+def cmd_predict(args: argparse.Namespace) -> int:
+    from predict import main as predict_main
+    argv = [*args.images, '--model', args.model, '--top-k', str(args.top_k)]
+    if args.device:
+        argv += ['--device', args.device]
+    return predict_main(argv)
 
-    # Train subcommand
-    train_parser = subparsers.add_parser('train', help='Train the CNN model')
-    train_parser.set_defaults(func=cmd_train)
 
-    # Evaluate subcommand
-    eval_parser = subparsers.add_parser('evaluate', help='Evaluate on test set')
-    eval_parser.add_argument(
-        '--model', type=str, default=None,
-        help='Path to model checkpoint'
-    )
-    eval_parser.set_defaults(func=cmd_evaluate)
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description='CIFAR-10 CNN classifier', formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__.split('\n\n', 1)[1])
+    sub = parser.add_subparsers(dest='command', required=True)
 
-    # Predict subcommand
-    pred_parser = subparsers.add_parser('predict', help='Predict single image')
-    pred_parser.add_argument('image', type=str, help='Path to image file')
-    pred_parser.add_argument(
-        '--model', type=str, default=None,
-        help='Path to model checkpoint'
-    )
-    pred_parser.set_defaults(func=cmd_predict)
+    tr = sub.add_parser('train', help='train a model')
+    tr.add_argument('--arch', default=DEFAULTS.arch, choices=['cifarnet', 'lenet'])
+    tr.add_argument('--epochs', type=int, default=DEFAULTS.epochs)
+    tr.add_argument('--batch-size', type=int, default=DEFAULTS.batch_size)
+    tr.add_argument('--lr', type=float, default=DEFAULTS.lr, help='peak learning rate (one-cycle)')
+    tr.add_argument('--weight-decay', type=float, default=DEFAULTS.weight_decay)
+    tr.add_argument('--label-smoothing', type=float, default=DEFAULTS.label_smoothing)
+    tr.add_argument('--val-size', type=int, default=DEFAULTS.val_size, help='training images held out for validation')
+    tr.add_argument('--patience', type=int, default=DEFAULTS.patience, help='early stopping patience (epochs)')
+    tr.add_argument('--seed', type=int, default=DEFAULTS.seed)
+    tr.add_argument('--limit', type=int, default=None, help='use only this many training images (quick runs)')
+    tr.add_argument('--output', default=MODEL_PATH, help=f'checkpoint path (default: {MODEL_PATH})')
+    tr.set_defaults(func=cmd_train)
 
-    args = parser.parse_args()
-    if not args.command:
-        parser.print_help()
-        sys.exit(1)
+    ev = sub.add_parser('evaluate', help='test-set metrics for a checkpoint')
+    ev.add_argument('--model', default=MODEL_PATH)
+    ev.add_argument('--batch-size', type=int, default=256)
+    ev.add_argument('--plot', default=None, help='also save the confusion matrix as this image (e.g. confusion.png)')
+    ev.set_defaults(func=cmd_evaluate)
 
-    args.func(args)
+    pr = sub.add_parser('predict', help='predict the class of images')
+    pr.add_argument('images', nargs='+')
+    pr.add_argument('--model', default=MODEL_PATH)
+    pr.add_argument('--top-k', type=int, default=3)
+    pr.set_defaults(func=cmd_predict)
+
+    for p in (tr, ev, pr):
+        p.add_argument('--device', default=None, help='cpu, cuda or mps (default: auto)')
+    for p in (tr, ev):
+        p.add_argument('--dataset', default='cifar10', choices=['cifar10', 'fake'],
+                       help="'fake' runs on random images with no download (smoke tests)")
+        p.add_argument('--data', default=DEFAULTS.data_root, help='where CIFAR-10 is downloaded')
+        p.add_argument('--workers', type=int, default=DEFAULTS.num_workers, help='data loading processes')
+
+    args = parser.parse_args(argv)
+    return args.func(args)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

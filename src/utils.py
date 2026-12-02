@@ -1,37 +1,63 @@
-"""Utility functions for model checkpointing and early stopping."""
+"""Checkpointing, early stopping, seeding and device selection."""
 
 import os
-from typing import Optional, Tuple
+import random
+from typing import Any, Dict, Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn as nn
 
 
+def set_seed(seed: int) -> None:
+    """Make runs repeatable (same split, same initial weights, same shuffling)."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def select_device(name: Optional[str] = None) -> torch.device:
+    """The device to use: the one named, else CUDA, then Apple MPS, then CPU."""
+    if name:
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device('cuda')
+    if getattr(torch.backends, 'mps', None) is not None and torch.backends.mps.is_available():
+        return torch.device('mps')
+    return torch.device('cpu')
+
+
 def save_checkpoint(
     model: nn.Module,
-    optimizer: torch.optim.Optimizer,
+    optimizer: Optional[torch.optim.Optimizer],
     epoch: int,
     loss: float,
     filepath: str,
+    **extra: Any,
 ) -> None:
-    """Save a training checkpoint.
-
-    Args:
-        model: PyTorch model to save.
-        optimizer: Optimizer state to save.
-        epoch: Current epoch number.
-        loss: Current loss value.
-        filepath: Path to save the checkpoint file.
-    """
-    checkpoint = {
+    """Save a training checkpoint. `extra` (e.g. arch, classes, val_accuracy, config) is stored with it, so a
+    checkpoint says which model it belongs to."""
+    checkpoint: Dict[str, Any] = {
         'epoch': epoch,
         'model_state_dict': model.state_dict(),
-        'optimizer_state_dict': optimizer.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict() if optimizer is not None else None,
         'loss': loss,
+        **extra,
     }
     os.makedirs(os.path.dirname(filepath) or '.', exist_ok=True)
     torch.save(checkpoint, filepath)
-    print(f'Checkpoint saved: {filepath} (epoch {epoch}, loss {loss:.4f})')
+
+
+def read_checkpoint(filepath: str) -> Dict[str, Any]:
+    """The checkpoint as a dict. A checkpoint trained on a GPU loads on a CPU-only machine too. A file holding
+    only a state_dict (the older format) is returned as {'model_state_dict': ...}."""
+    if not os.path.isfile(filepath):
+        raise FileNotFoundError(f'No checkpoint found at {filepath}')
+    checkpoint = torch.load(filepath, map_location='cpu', weights_only=True)
+    if 'model_state_dict' not in checkpoint:
+        checkpoint = {'model_state_dict': checkpoint}
+    return checkpoint
 
 
 def load_checkpoint(
@@ -39,79 +65,40 @@ def load_checkpoint(
     model: nn.Module,
     optimizer: Optional[torch.optim.Optimizer] = None,
 ) -> Tuple[int, float]:
-    """Load a training checkpoint.
-
-    Args:
-        filepath: Path to the checkpoint file.
-        model: PyTorch model to load weights into.
-        optimizer: Optional optimizer to restore state.
-
-    Returns:
-        Tuple of (epoch, loss) from the checkpoint.
-
-    Raises:
-        FileNotFoundError: If checkpoint file does not exist.
-    """
-    if not os.path.isfile(filepath):
-        raise FileNotFoundError(f'No checkpoint found at {filepath}')
-
-    # map_location: a checkpoint saved on a GPU must still load on a CPU-only machine
-    checkpoint = torch.load(filepath, map_location='cpu', weights_only=True)
+    """Load weights (and the optimizer state, if given) and return (epoch, loss)."""
+    checkpoint = read_checkpoint(filepath)
     model.load_state_dict(checkpoint['model_state_dict'])
-
-    if optimizer is not None:
+    if optimizer is not None and checkpoint.get('optimizer_state_dict'):
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-
-    epoch: int = checkpoint['epoch']
-    loss: float = checkpoint['loss']
-    print(f'Checkpoint loaded: {filepath} (epoch {epoch}, loss {loss:.4f})')
-    return epoch, loss
+    return checkpoint.get('epoch', -1), checkpoint.get('loss', float('nan'))
 
 
 class EarlyStopping:
-    """Stop training when validation loss stops improving.
+    """Stop training when the validation loss stops improving.
 
     Args:
-        patience: Number of epochs to wait for improvement before stopping.
-        min_delta: Minimum change to qualify as an improvement.
-        verbose: Whether to print messages on improvement/stopping.
+        patience: Epochs to wait for an improvement before stopping.
+        min_delta: How much lower the loss must be to count as an improvement.
+        verbose: Print a line when the patience runs out.
     """
 
-    def __init__(
-        self,
-        patience: int = 5,
-        min_delta: float = 0.0,
-        verbose: bool = True,
-    ) -> None:
-        self.patience: int = patience
-        self.min_delta: float = min_delta
-        self.verbose: bool = verbose
-        self.counter: int = 0
+    def __init__(self, patience: int = 5, min_delta: float = 0.0, verbose: bool = True) -> None:
+        self.patience = patience
+        self.min_delta = min_delta
+        self.verbose = verbose
+        self.counter = 0
         self.best_loss: Optional[float] = None
-        self.should_stop: bool = False
+        self.should_stop = False
 
     def __call__(self, val_loss: float) -> bool:
-        """Check if training should stop.
-
-        Args:
-            val_loss: Current validation loss.
-
-        Returns:
-            True if training should stop, False otherwise.
-        """
-        if self.best_loss is None:
-            self.best_loss = val_loss
-        elif val_loss < self.best_loss - self.min_delta:
+        """Record this epoch's validation loss; True when training should stop."""
+        if self.best_loss is None or val_loss < self.best_loss - self.min_delta:
             self.best_loss = val_loss
             self.counter = 0
-            if self.verbose:
-                print(f'EarlyStopping: val_loss improved to {val_loss:.4f}')
         else:
             self.counter += 1
-            if self.verbose:
-                print(f'EarlyStopping: no improvement '
-                      f'({self.counter}/{self.patience})')
             if self.counter >= self.patience:
                 self.should_stop = True
-
+                if self.verbose:
+                    print(f'Early stopping: no better validation loss for {self.patience} epochs')
         return self.should_stop

@@ -13,8 +13,10 @@ env/
 *.h5
 *.pth
 
-# Dataset downloads
+# Dataset downloads and training outputs
 data/
+checkpoints/
+.pytest_cache/
 
 # Environment variables
 .env
