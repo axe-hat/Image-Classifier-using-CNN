@@ -10,22 +10,47 @@ from torch.utils.data import DataLoader
 from config import CLASSES
 
 
+def model_logits(model: nn.Module, images: torch.Tensor, tta: bool = False) -> torch.Tensor:
+    """The model's logits for a batch. With test-time augmentation (tta) the logits of each image and of its
+    mirror image are averaged: the model was trained with horizontal flips, so both views are equally valid."""
+    logits = model(images)
+    if tta:
+        logits = (logits + model(torch.flip(images, dims=[3]))) / 2
+    return logits
+
+
 @torch.no_grad()
+def collect_logits(model: nn.Module, data_loader: DataLoader, device: torch.device,
+                   tta: bool = False) -> Tuple[torch.Tensor, torch.Tensor]:
+    """(logits, labels) for a whole dataset, on the CPU."""
+    model.eval()
+    all_logits, all_labels = [], []
+    for images, labels in data_loader:
+        all_logits.append(model_logits(model, images.to(device), tta).float().cpu())
+        all_labels.append(torch.as_tensor(labels))
+    if not all_logits:
+        raise ValueError('the data loader is empty')
+    return torch.cat(all_logits), torch.cat(all_labels).long()
+
+
+def confusion_from_logits(logits: torch.Tensor, labels: torch.Tensor, num_classes: int = 10) -> np.ndarray:
+    """Confusion matrix: entry [i][j] counts images of true class i predicted as class j."""
+    predicted = logits.argmax(dim=1).numpy()
+    truth = labels.numpy()
+    return np.bincount(truth * num_classes + predicted,
+                       minlength=num_classes * num_classes).reshape(num_classes, num_classes).astype(np.int64)
+
+
 def compute_confusion_matrix(
     model: nn.Module,
     data_loader: DataLoader,
     device: torch.device,
     num_classes: int = 10,
+    tta: bool = False,
 ) -> np.ndarray:
     """Confusion matrix over a dataset: entry [i][j] counts images of true class i predicted as class j."""
-    model.eval()
-    confusion = np.zeros((num_classes, num_classes), dtype=np.int64)
-    for images, labels in data_loader:
-        predicted = model(images.to(device)).argmax(dim=1).cpu().numpy()
-        truth = labels.numpy() if isinstance(labels, torch.Tensor) else np.asarray(labels)
-        confusion += np.bincount(truth * num_classes + predicted,
-                                 minlength=num_classes * num_classes).reshape(num_classes, num_classes)
-    return confusion
+    logits, labels = collect_logits(model, data_loader, device, tta)
+    return confusion_from_logits(logits, labels, num_classes)
 
 
 def per_class_accuracy(confusion_matrix: np.ndarray) -> List[float]:

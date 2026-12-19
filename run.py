@@ -4,6 +4,7 @@
     python run.py train                      train the default CNN (downloads CIFAR-10 on first run)
     python run.py train --arch lenet         train the small original baseline instead
     python run.py evaluate                   test-set metrics for a checkpoint (and a confusion-matrix image)
+    python run.py evaluate --tta             the same, also looking at each image's mirror image
     python run.py predict cat.jpg dog.png    predict the class of images
 """
 
@@ -41,8 +42,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(f'Error: no checkpoint at {args.model}. Train one first: python run.py train')
         return 1
     loader = get_test_loader(args.batch_size, dataset=args.dataset, data_root=args.data, num_workers=args.workers)
-    confusion = compute_confusion_matrix(model, loader, device)
-    print('\n' + format_metrics(summarize(confusion)) + '\n')
+    confusion = compute_confusion_matrix(model, loader, device, tta=args.tta)
+    print(f"\nTest set{' with flip test-time augmentation' if args.tta else ''}:")
+    print(format_metrics(summarize(confusion)) + '\n')
     if args.plot:
         plot_confusion_matrix(confusion, args.plot)
         print(f'Confusion matrix saved to {args.plot}')
@@ -52,6 +54,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 def cmd_predict(args: argparse.Namespace) -> int:
     from predict import main as predict_main
     argv = [*args.images, '--model', args.model, '--top-k', str(args.top_k)]
+    argv += ['--tta'] * args.tta
     if args.device:
         argv += ['--device', args.device]
     return predict_main(argv)
@@ -80,12 +83,14 @@ def main(argv=None) -> int:
     ev.add_argument('--model', default=MODEL_PATH)
     ev.add_argument('--batch-size', type=int, default=256)
     ev.add_argument('--plot', default=None, help='also save the confusion matrix as this image (e.g. confusion.png)')
+    ev.add_argument('--tta', action='store_true', help='flip test-time augmentation')
     ev.set_defaults(func=cmd_evaluate)
 
     pr = sub.add_parser('predict', help='predict the class of images')
     pr.add_argument('images', nargs='+')
     pr.add_argument('--model', default=MODEL_PATH)
     pr.add_argument('--top-k', type=int, default=3)
+    pr.add_argument('--tta', action='store_true', help='flip test-time augmentation')
     pr.set_defaults(func=cmd_predict)
 
     for p in (tr, ev, pr):

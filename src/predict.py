@@ -10,6 +10,7 @@ from PIL import Image
 
 from config import CLASSES, IMAGE_SIZE, MODEL_PATH
 from data import get_test_transforms
+from evaluate import model_logits
 from model import build_model
 from utils import read_checkpoint, select_device
 
@@ -25,14 +26,16 @@ def load_model(checkpoint_path: str, device: torch.device) -> nn.Module:
 
 
 @torch.no_grad()
-def predict_topk(image_path: str, model: nn.Module, device: torch.device, k: int = 3) -> List[Tuple[str, float]]:
+def predict_topk(image_path: str, model: nn.Module, device: torch.device, k: int = 3,
+                 tta: bool = False) -> List[Tuple[str, float]]:
     """The k most likely classes for an image, as (class name, confidence in percent). Any size of image is
-    accepted; it is resized to 32x32, the size the model was trained on."""
+    accepted; it is resized to 32x32, the size the model was trained on. `tta` also looks at the mirror image."""
     image = Image.open(image_path).convert('RGB').resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
     tensor = get_test_transforms()(image).unsqueeze(0).to(device)
-    probabilities = torch.softmax(model(tensor), dim=1)[0]
+    model.eval()
+    probabilities = torch.softmax(model_logits(model, tensor, tta), dim=1)[0]
     confidences, indices = probabilities.topk(min(k, len(CLASSES)))
-    return [(CLASSES[i], c * 100.0) for c, i in zip(confidences.tolist(), indices.tolist())]
+    return [(CLASSES[i], c * 100.0) for c, i in zip(confidences.tolist(), indices.tolist(), strict=True)]
 
 
 def predict_image(image_path: str, model: nn.Module, device: torch.device) -> Tuple[str, float]:
@@ -40,11 +43,20 @@ def predict_image(image_path: str, model: nn.Module, device: torch.device) -> Tu
     return predict_topk(image_path, model, device, k=1)[0]
 
 
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f'must be 1 or more, got {value}')
+    return number
+
+
 def main(argv: List[str] = None) -> int:
     parser = argparse.ArgumentParser(description='Predict the CIFAR-10 class of images')
     parser.add_argument('images', nargs='+', help='image files (any size; resized to 32x32)')
     parser.add_argument('--model', default=MODEL_PATH, help=f'checkpoint (default: {MODEL_PATH})')
-    parser.add_argument('--top-k', type=int, default=3, help='how many classes to show (default 3)')
+    parser.add_argument('--top-k', type=positive_int, default=3, help='how many classes to show (default 3)')
+    parser.add_argument('--tta', action='store_true',
+                        help='also look at the mirror image (flip test-time augmentation)')
     parser.add_argument('--device', default=None, help='cpu, cuda or mps (default: auto)')
     args = parser.parse_args(argv)
 
@@ -57,7 +69,7 @@ def main(argv: List[str] = None) -> int:
     status = 0
     for path in args.images:
         try:
-            ranked = predict_topk(path, model, device, args.top_k)
+            ranked = predict_topk(path, model, device, args.top_k, tta=args.tta)
         except (FileNotFoundError, OSError) as exc:
             print(f'{path}: cannot read the image ({exc.__class__.__name__})')
             status = 1
