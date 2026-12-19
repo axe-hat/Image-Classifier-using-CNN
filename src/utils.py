@@ -60,6 +60,13 @@ def read_checkpoint(filepath: str) -> Dict[str, Any]:
     return checkpoint
 
 
+def update_checkpoint(filepath: str, **extra: Any) -> None:
+    """Add or replace metadata (e.g. a fitted temperature) in a saved checkpoint, keeping everything else."""
+    checkpoint = read_checkpoint(filepath)
+    checkpoint.update(extra)
+    torch.save(checkpoint, filepath)
+
+
 def load_checkpoint(
     filepath: str,
     model: nn.Module,

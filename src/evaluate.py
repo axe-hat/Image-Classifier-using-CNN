@@ -7,6 +7,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
+from calibration import calibration_report, fit_temperature
 from config import CLASSES
 
 
@@ -100,7 +101,33 @@ def format_metrics(summary: Dict) -> str:
         lines.append(f"{name:<10} {m['accuracy']:>9.2f}% {m['precision']:>11.4f} {m['recall']:>9.4f} {m['f1']:>9.4f}")
     lines += ['-' * 58, f"{'Macro avg':<10} {'':>10} {summary['macro_precision']:>11.4f} "
                         f"{summary['macro_recall']:>9.4f} {summary['macro_f1']:>9.4f}"]
+    calibration = summary.get('calibration')
+    if calibration:
+        lines += ['', f"{'Confidence':<26} {'ECE':>8} {'NLL':>8} {'Mean conf.':>11}"]
+        for name, c in calibration.items():
+            label = f"{name} (T={c['temperature']:.3f})"
+            lines.append(f"{label:<26} {c['ece']:>7.2f}% {c['nll']:>8.4f} {c['mean_confidence']:>10.2f}%")
     return '\n'.join(lines)
+
+
+def assess(model: nn.Module, data_loader: DataLoader, device: torch.device, tta: bool = False,
+           temperature: Optional[float] = None) -> Dict:
+    """Every metric for a model on a dataset: the summary above, plus how well its confidences are calibrated
+    (ECE, NLL), before and, given a temperature, after temperature scaling."""
+    logits, labels = collect_logits(model, data_loader, device, tta)
+    summary = summarize(confusion_from_logits(logits, labels, len(CLASSES)))
+    summary['tta'] = tta
+    summary['calibration'] = {'uncalibrated': calibration_report(logits, labels, 1.0)}
+    if temperature is not None:
+        summary['calibration']['calibrated'] = calibration_report(logits, labels, temperature)
+    return summary
+
+
+def fit_temperatures(model: nn.Module, val_loader: DataLoader, device: torch.device) -> Dict[str, float]:
+    """Temperatures fitted on the validation split, one for plain predictions and one for flip TTA (averaging two
+    views changes how confident the logits are, so each mode gets its own)."""
+    return {mode: fit_temperature(*collect_logits(model, val_loader, device, tta=mode == 'tta'))
+            for mode in ('plain', 'tta')}
 
 
 def print_metrics(model: nn.Module, data_loader: DataLoader, device: torch.device) -> Dict:

@@ -2,7 +2,7 @@
 
 import argparse
 import sys
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -15,25 +15,37 @@ from model import build_model
 from utils import read_checkpoint, select_device
 
 
-def load_model(checkpoint_path: str, device: torch.device) -> nn.Module:
-    """Load a trained model in eval mode. The architecture is read from the checkpoint; checkpoints saved by
-    the original version of this project (weights only) load as the 'lenet' baseline."""
+def load_classifier(checkpoint_path: str, device: torch.device) -> Tuple[nn.Module, Dict[str, Any]]:
+    """A trained model in eval mode, and the checkpoint's metadata (architecture, fitted temperatures, ...).
+    Checkpoints saved by the original version of this project (weights only) load as the 'lenet' baseline."""
     checkpoint = read_checkpoint(checkpoint_path)
     model = build_model(checkpoint.get('arch', 'lenet'), num_classes=len(CLASSES)).to(device)
-    model.load_state_dict(checkpoint['model_state_dict'])
+    model.load_state_dict(checkpoint.pop('model_state_dict'))
     model.eval()
-    return model
+    checkpoint.pop('optimizer_state_dict', None)
+    return model, checkpoint
+
+
+def load_model(checkpoint_path: str, device: torch.device) -> nn.Module:
+    """Load a trained model in eval mode (see load_classifier)."""
+    return load_classifier(checkpoint_path, device)[0]
+
+
+def temperature_for(meta: Dict[str, Any], tta: bool) -> Optional[float]:
+    """The temperature fitted for this checkpoint and mode, or None for a checkpoint that was never calibrated."""
+    return (meta.get('temperature') or {}).get('tta' if tta else 'plain')
 
 
 @torch.no_grad()
-def predict_topk(image_path: str, model: nn.Module, device: torch.device, k: int = 3,
-                 tta: bool = False) -> List[Tuple[str, float]]:
+def predict_topk(image_path: str, model: nn.Module, device: torch.device, k: int = 3, tta: bool = False,
+                 temperature: float = 1.0) -> List[Tuple[str, float]]:
     """The k most likely classes for an image, as (class name, confidence in percent). Any size of image is
-    accepted; it is resized to 32x32, the size the model was trained on. `tta` also looks at the mirror image."""
+    accepted; it is resized to 32x32, the size the model was trained on. `tta` also looks at the mirror image;
+    `temperature` (from calibration) rescales the confidences without changing their order."""
     image = Image.open(image_path).convert('RGB').resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
     tensor = get_test_transforms()(image).unsqueeze(0).to(device)
     model.eval()
-    probabilities = torch.softmax(model_logits(model, tensor, tta), dim=1)[0]
+    probabilities = torch.softmax(model_logits(model, tensor, tta) / temperature, dim=1)[0]
     confidences, indices = probabilities.topk(min(k, len(CLASSES)))
     return [(CLASSES[i], c * 100.0) for c, i in zip(confidences.tolist(), indices.tolist(), strict=True)]
 
@@ -57,19 +69,22 @@ def main(argv: List[str] = None) -> int:
     parser.add_argument('--top-k', type=positive_int, default=3, help='how many classes to show (default 3)')
     parser.add_argument('--tta', action='store_true',
                         help='also look at the mirror image (flip test-time augmentation)')
+    parser.add_argument('--uncalibrated', action='store_true',
+                        help="show the network's raw confidences instead of the calibrated ones")
     parser.add_argument('--device', default=None, help='cpu, cuda or mps (default: auto)')
     args = parser.parse_args(argv)
 
     device = select_device(args.device)
     try:
-        model = load_model(args.model, device)
+        model, meta = load_classifier(args.model, device)
     except FileNotFoundError:
         print(f'Error: no checkpoint at {args.model}. Train one first: python run.py train')
         return 1
+    temperature = None if args.uncalibrated else temperature_for(meta, args.tta)
     status = 0
     for path in args.images:
         try:
-            ranked = predict_topk(path, model, device, args.top_k, tta=args.tta)
+            ranked = predict_topk(path, model, device, args.top_k, tta=args.tta, temperature=temperature or 1.0)
         except (FileNotFoundError, OSError) as exc:
             print(f'{path}: cannot read the image ({exc.__class__.__name__})')
             status = 1

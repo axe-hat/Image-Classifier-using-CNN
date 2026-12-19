@@ -1,8 +1,9 @@
 """Training for the CIFAR-10 CNN classifier.
 
 Each epoch trains on the training split and is then measured on the held-out validation split. The checkpoint
-with the best validation accuracy is kept, training stops early when the validation loss stops improving, and
-the best checkpoint is finally evaluated once on the test set.
+with the best validation accuracy is kept, training stops early when the validation loss stops improving, a
+temperature is fitted on the validation split to calibrate the confidences, and the best checkpoint is finally
+evaluated once on the test set (with and without flip test-time augmentation).
 """
 
 import json
@@ -16,9 +17,9 @@ from torch.utils.data import DataLoader
 
 from config import CLASSES, TrainConfig
 from data import get_loaders
-from evaluate import compute_confusion_matrix, format_metrics, plot_confusion_matrix, summarize
+from evaluate import assess, fit_temperatures, format_metrics, plot_confusion_matrix
 from model import build_model, count_parameters
-from utils import EarlyStopping, load_checkpoint, save_checkpoint, select_device, set_seed
+from utils import EarlyStopping, load_checkpoint, save_checkpoint, select_device, set_seed, update_checkpoint
 
 
 def run_epoch(model: nn.Module, loader: DataLoader, criterion: nn.Module, device: torch.device,
@@ -94,9 +95,15 @@ def train(cfg: Optional[TrainConfig] = None) -> Dict:
             break
 
     load_checkpoint(cfg.output, model)
-    summary = summarize(compute_confusion_matrix(model, test_loader, device))
+    temperatures = fit_temperatures(model, val_loader, device)
+    update_checkpoint(cfg.output, temperature=temperatures)
+    summary = assess(model, test_loader, device, temperature=temperatures['plain'])
     summary['best_val_accuracy'] = best_accuracy
+    with_tta = assess(model, test_loader, device, tta=True, temperature=temperatures['tta'])
+    summary['with_tta'] = {k: with_tta[k] for k in ('accuracy', 'macro_f1', 'calibration')}
     print('\nTest set, best checkpoint:\n' + format_metrics(summary))
+    print(f"With flip test-time augmentation: accuracy {with_tta['accuracy']:.2f}%, "
+          f"macro F1 {with_tta['macro_f1']:.4f}")
 
     stem = os.path.splitext(cfg.output)[0]
     with open(f'{stem}.history.json', 'w', encoding='utf-8') as f:

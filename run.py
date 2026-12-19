@@ -5,6 +5,7 @@
     python run.py train --arch lenet         train the small original baseline instead
     python run.py evaluate                   test-set metrics for a checkpoint (and a confusion-matrix image)
     python run.py evaluate --tta             the same, also looking at each image's mirror image
+    python run.py calibrate                  fit confidence temperatures on the validation split (older checkpoints)
     python run.py predict cat.jpg dog.png    predict the class of images
 """
 
@@ -29,32 +30,69 @@ def cmd_train(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_evaluate(args: argparse.Namespace) -> int:
-    from data import get_test_loader
-    from evaluate import compute_confusion_matrix, format_metrics, plot_confusion_matrix, summarize
-    from predict import load_model
+def _load(args: argparse.Namespace):
+    from predict import load_classifier
     from utils import select_device
 
     device = select_device(args.device)
     try:
-        model = load_model(args.model, device)
+        model, meta = load_classifier(args.model, device)
     except FileNotFoundError:
         print(f'Error: no checkpoint at {args.model}. Train one first: python run.py train')
+        return None
+    return model, meta, device
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from data import get_test_loader
+    from evaluate import assess, format_metrics, plot_confusion_matrix
+    from predict import temperature_for
+
+    loaded = _load(args)
+    if loaded is None:
         return 1
+    model, meta, device = loaded
     loader = get_test_loader(args.batch_size, dataset=args.dataset, data_root=args.data, num_workers=args.workers)
-    confusion = compute_confusion_matrix(model, loader, device, tta=args.tta)
+    summary = assess(model, loader, device, tta=args.tta, temperature=temperature_for(meta, args.tta))
     print(f"\nTest set{' with flip test-time augmentation' if args.tta else ''}:")
-    print(format_metrics(summarize(confusion)) + '\n')
+    print(format_metrics(summary) + '\n')
+    if 'calibrated' not in summary['calibration']:
+        print('This checkpoint has no fitted temperature; run: python run.py calibrate\n')
     if args.plot:
-        plot_confusion_matrix(confusion, args.plot)
+        plot_confusion_matrix(np.array(summary['confusion_matrix']), args.plot)
         print(f'Confusion matrix saved to {args.plot}')
+    return 0
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    """Fit the temperatures on the checkpoint's own validation split (same seed and size as its training run), so
+    the test set is never used for it, and store them in the checkpoint."""
+    from data import get_loaders
+    from evaluate import fit_temperatures
+    from utils import update_checkpoint
+
+    loaded = _load(args)
+    if loaded is None:
+        return 1
+    model, meta, device = loaded
+    trained = meta.get('config') or {}
+    cfg = TrainConfig(dataset=args.dataset or trained.get('dataset', DEFAULTS.dataset),
+                      val_size=trained.get('val_size', DEFAULTS.val_size), seed=trained.get('seed', DEFAULTS.seed),
+                      limit=trained.get('limit'), batch_size=256, num_workers=args.workers, data_root=args.data)
+    _, val_loader, _ = get_loaders(cfg)
+    temperatures = fit_temperatures(model, val_loader, device)
+    update_checkpoint(args.model, temperature=temperatures)
+    print(f"Fitted on {len(val_loader.dataset):,} validation images: temperature {temperatures['plain']:.3f} "
+          f"(with --tta: {temperatures['tta']:.3f}). Saved in {args.model}")
     return 0
 
 
 def cmd_predict(args: argparse.Namespace) -> int:
     from predict import main as predict_main
     argv = [*args.images, '--model', args.model, '--top-k', str(args.top_k)]
-    argv += ['--tta'] * args.tta
+    argv += ['--tta'] * args.tta + ['--uncalibrated'] * args.uncalibrated
     if args.device:
         argv += ['--device', args.device]
     return predict_main(argv)
@@ -86,18 +124,24 @@ def main(argv=None) -> int:
     ev.add_argument('--tta', action='store_true', help='flip test-time augmentation')
     ev.set_defaults(func=cmd_evaluate)
 
+    ca = sub.add_parser('calibrate', help="fit confidence temperatures on a checkpoint's validation split")
+    ca.add_argument('--model', default=MODEL_PATH)
+    ca.set_defaults(func=cmd_calibrate)
+
     pr = sub.add_parser('predict', help='predict the class of images')
     pr.add_argument('images', nargs='+')
     pr.add_argument('--model', default=MODEL_PATH)
     pr.add_argument('--top-k', type=int, default=3)
     pr.add_argument('--tta', action='store_true', help='flip test-time augmentation')
+    pr.add_argument('--uncalibrated', action='store_true', help='raw confidences, ignoring the fitted temperature')
     pr.set_defaults(func=cmd_predict)
 
-    for p in (tr, ev, pr):
+    for p in (tr, ev, ca, pr):
         p.add_argument('--device', default=None, help='cpu, cuda or mps (default: auto)')
-    for p in (tr, ev):
-        p.add_argument('--dataset', default='cifar10', choices=['cifar10', 'fake'],
-                       help="'fake' runs on random images with no download (smoke tests)")
+    for p in (tr, ev, ca):
+        p.add_argument('--dataset', default=None if p is ca else 'cifar10', choices=['cifar10', 'fake'],
+                       help="'fake' runs on random images with no download (smoke tests)"
+                            + ("; default: the checkpoint's own" if p is ca else ''))
         p.add_argument('--data', default=DEFAULTS.data_root, help='where CIFAR-10 is downloaded')
         p.add_argument('--workers', type=int, default=DEFAULTS.num_workers, help='data loading processes')
 
