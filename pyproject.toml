@@ -1,0 +1,13 @@
+# Tool settings only: the project runs from a checkout (python run.py ...), it is not an installable package.
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src"]
+extend-exclude = ["data", "checkpoints"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

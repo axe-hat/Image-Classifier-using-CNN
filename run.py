@@ -99,7 +99,8 @@ def cmd_predict(args: argparse.Namespace) -> int:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description='CIFAR-10 CNN classifier', formatter_class=argparse.RawDescriptionHelpFormatter,
+    parser = argparse.ArgumentParser(description='CIFAR-10 CNN classifier',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog=__doc__.split('\n\n', 1)[1])
     sub = parser.add_subparsers(dest='command', required=True)
 

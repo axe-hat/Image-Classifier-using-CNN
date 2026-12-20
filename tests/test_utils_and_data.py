@@ -25,7 +25,7 @@ def test_a_checkpoint_round_trips_with_its_metadata(tmp_path):
     other = build_model('cifarnet')
     assert load_checkpoint(path, other) == (3, 0.5)
     assert read_checkpoint(path)['arch'] == 'cifarnet' and read_checkpoint(path)['val_accuracy'] == 81.5
-    for a, b in zip(model.state_dict().values(), other.state_dict().values()):
+    for a, b in zip(model.state_dict().values(), other.state_dict().values(), strict=True):
         assert torch.equal(a, b)
 
 

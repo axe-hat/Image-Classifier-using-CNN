@@ -3,8 +3,15 @@ import pytest
 import torch
 import torch.nn as nn
 
-from evaluate import (compute_confusion_matrix, format_metrics, overall_accuracy, per_class_accuracy,
-                      plot_confusion_matrix, precision_recall_f1, summarize)
+from evaluate import (
+    compute_confusion_matrix,
+    format_metrics,
+    overall_accuracy,
+    per_class_accuracy,
+    plot_confusion_matrix,
+    precision_recall_f1,
+    summarize,
+)
 
 # 3 classes: rows are the true class, columns the predicted one
 CM = np.array([[5, 1, 0],

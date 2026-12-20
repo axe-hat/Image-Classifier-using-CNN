@@ -88,7 +88,7 @@ def summarize(confusion_matrix: np.ndarray, classes: Sequence[str] = CLASSES) ->
         'macro_f1': float(np.mean(f1)),
         'per_class': {name: {'accuracy': acc, 'precision': p, 'recall': r, 'f1': f}
                       for name, acc, p, r, f in zip(classes, per_class_accuracy(confusion_matrix), precision,
-                                                     recall, f1)},
+                                                     recall, f1, strict=True)},
         'confusion_matrix': confusion_matrix.tolist(),
     }
 

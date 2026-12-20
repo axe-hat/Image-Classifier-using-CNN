@@ -7,7 +7,8 @@ from PIL import Image
 
 from config import CLASSES, TrainConfig
 from model import build_model
-from predict import load_model, main as predict_main, predict_image, predict_topk
+from predict import load_model, predict_image, predict_topk
+from predict import main as predict_main
 from train import train
 from utils import save_checkpoint
 
